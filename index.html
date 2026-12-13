@@ -1916,7 +1916,7 @@
   // =========================================================================
   // رابط جوجل شيت (Google Apps Script Web App URL) لحفظ الحضور والتهاني تلقائياً
   // ضع الرابط الذي ستحصل عليه من جوجل شيت بين علامتي التنصيص بالأسفل:
-  const GOOGLE_SHEET_WEBAPP_URL = "https://script.google.com/macros/s/AKfycbw9XDTttM97Rq-__tN_2-OmN_jvlNt4ISs4-h1s-q0XEdqUctLn4cYuKL1M9mCWyypa/exec";
+  const GOOGLE_SHEET_WEBAPP_URL = "https://script.google.com/macros/s/AKfycbwBANSxncgBM9elBbB68riAvn3i1GSzLHxG-Bn_75zNdCwRuyxmQWdiM70dRVs3xQ4B/exec";
   // =========================================================================
 
   // 1. Intro Screen & Music Control
@@ -2221,9 +2221,18 @@
   updateCountdown();
   setInterval(updateCountdown, 1000);
 
-  // 5. Wishes Wall & Google Sheets Integration
+  // 5. Wishes Wall & Google Sheets Integration (Public Sync for All Visitors)
   const wishesList = document.getElementById("wishesList");
   const STORAGE_KEY = "ahmed_aya_wishes_2027";
+  const DEFAULT_WISH_HTML = `
+    <div class="wish-item">
+      <div class="wish-author">
+        <span>عائلة العروسين</span>
+        <span class="wish-badge">تهنئة</span>
+      </div>
+      <div class="wish-text">بارك الله لكما وبارك عليكما وجمع بينكما في خير، اللهم اجعل حياتكما مليئة بالمودة والرحمة والسعادة الدائمة.</div>
+    </div>
+  `;
 
   function escapeHTML(str) {
     const div = document.createElement("div");
@@ -2231,8 +2240,7 @@
     return div.innerHTML;
   }
 
-  function appendWishToWall(name, message, badgeText = "مباركة") {
-    if (!message || !message.trim()) return;
+  function createWishElement(name, message, badgeText = "مباركة") {
     const item = document.createElement("div");
     item.className = "wish-item";
     item.innerHTML = `
@@ -2242,13 +2250,13 @@
       </div>
       <div class="wish-text">${escapeHTML(message)}</div>
     `;
-    wishesList.prepend(item);
+    return item;
   }
 
-  try {
-    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
-    saved.forEach(w => appendWishToWall(w.name, w.message, w.badge));
-  } catch (e) {}
+  function appendWishToWall(name, message, badgeText = "مباركة") {
+    if (!message || !message.trim()) return;
+    wishesList.prepend(createWishElement(name, message, badgeText));
+  }
 
   function saveWishLocally(name, message, badge) {
     try {
@@ -2258,13 +2266,48 @@
     } catch (e) {}
   }
 
+  async function loadPublicWishes() {
+    let renderedFromSheet = false;
+    if (GOOGLE_SHEET_WEBAPP_URL) {
+      try {
+        const res = await fetch(GOOGLE_SHEET_WEBAPP_URL, { method: "GET", redirect: "follow" });
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data)) {
+            wishesList.innerHTML = "";
+            // البيانات راجعة من الأحدث للأقدم من السكربت، نعرضها بالترتيب ثم نضع تهنئة العائلة في الأسفل
+            data.forEach(w => {
+              if (w && w.message && String(w.message).trim()) {
+                wishesList.appendChild(createWishElement(w.name, w.message, "مباركة"));
+              }
+            });
+            wishesList.insertAdjacentHTML("beforeend", DEFAULT_WISH_HTML);
+            renderedFromSheet = true;
+          }
+        }
+      } catch (err) {
+        console.warn("Could not load public wishes from sheet:", err);
+      }
+    }
+
+    if (!renderedFromSheet) {
+      try {
+        const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+        saved.forEach(w => appendWishToWall(w.name, w.message, w.badge));
+      } catch (e) {}
+    }
+  }
+
+  // تحميل التهاني العامة لكل الزوار فور فتح الصفحة
+  loadPublicWishes();
+
   async function sendToGoogleSheet(payload) {
     if (!GOOGLE_SHEET_WEBAPP_URL) return;
     try {
       await fetch(GOOGLE_SHEET_WEBAPP_URL, {
         method: "POST",
         mode: "no-cors",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
         body: JSON.stringify(payload)
       });
     } catch (err) {
@@ -2272,7 +2315,7 @@
     }
   }
 
-  // RSVP Form Submit (Attendance Only)
+  // RSVP Form Submit (Attendance Only - Private in Google Sheet)
   const rsvpForm = document.getElementById("rsvpForm");
   rsvpForm.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -2286,11 +2329,12 @@
     btn.textContent = "جاري التسجيل...";
 
     const payload = {
-      type: "تأكيد حضور",
+      type: "rsvp",
       name: name,
       companions: companions,
       status: status,
-      message: "-",
+      phone: "",
+      message: "",
       date: new Date().toLocaleString("ar-EG")
     };
 
@@ -2306,27 +2350,38 @@
     }, 3000);
   });
 
-  // Quick Wish Form Submit
+  // Quick Wish Form Submit (Public on Wall + Saved in Google Sheet)
   const quickWishForm = document.getElementById("quickWishForm");
   quickWishForm.addEventListener("submit", async (e) => {
     e.preventDefault();
+    const sendBtn = quickWishForm.querySelector(".wish-send-btn");
     const name = document.getElementById("quickWishName").value.trim();
     const message = document.getElementById("quickWishText").value.trim();
     if (!name || !message) return;
+
+    if (sendBtn) {
+      sendBtn.disabled = true;
+      sendBtn.textContent = "جاري الإضافة...";
+    }
 
     appendWishToWall(name, message, "مباركة");
     saveWishLocally(name, message, "مباركة");
 
     await sendToGoogleSheet({
-      type: "مباركة",
+      type: "wish",
       name: name,
-      companions: "-",
-      status: "تهنئة",
+      companions: "",
+      status: "",
+      phone: "",
       message: message,
       date: new Date().toLocaleString("ar-EG")
     });
 
     quickWishForm.reset();
+    if (sendBtn) {
+      sendBtn.disabled = false;
+      sendBtn.textContent = "إضافة التهنئة ✨";
+    }
   });
 </script>
 </body>
